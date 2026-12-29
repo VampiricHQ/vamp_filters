@@ -1,0 +1,166 @@
+namespace vamp_filters
+
+/// One public predicate per rule. A field has no implicit predicates.
+pub enum Rule { Contains(str), Equal(str), Flag(str), AtLeast(str), AtMost(str) }
+
+pub struct Options { pub extras: Vec<str> = [] }
+
+@derive(Copy, Eq)
+pub enum FilterError { Schema, Limit, Unknown, Duplicate, Value, Range }
+
+priv enum Term {
+    Contains(str, str), Equal(str, str), Flag(str, bool), AtLeast(str, i64), AtMost(str, i64)
+}
+
+pub struct Filters { priv terms: Vec<Term> = [] }
+
+pub fn Filters.contains(filters: Filters, field: str) -> Option<str> {
+    for term in filters.terms {
+        if term is .Contains(name, value) && name == field { return .Some(value.clone()) }
+    }
+    .None
+}
+
+pub fn Filters.equal(filters: Filters, field: str) -> Option<str> {
+    for term in filters.terms {
+        if term is .Equal(name, value) && name == field { return .Some(value.clone()) }
+    }
+    .None
+}
+
+pub fn Filters.flag(filters: Filters, field: str) -> Option<bool> {
+    for term in filters.terms {
+        if term is .Flag(name, value) && name == field { return .Some(value) }
+    }
+    .None
+}
+
+pub fn Filters.at_least(filters: Filters, field: str) -> Option<i64> {
+    for term in filters.terms {
+        if term is .AtLeast(name, value) && name == field { return .Some(value) }
+    }
+    .None
+}
+
+pub fn Filters.at_most(filters: Filters, field: str) -> Option<i64> {
+    for term in filters.terms {
+        if term is .AtMost(name, value) && name == field { return .Some(value) }
+    }
+    .None
+}
+
+/// Decoded filter pairs for pagination links. Extra parameters stay with their owners.
+pub fn Filters.pairs(filters: Filters) -> Vec<(str, str)> {
+    let result: Vec<(str, str)> = []
+    for term in filters.terms {
+        let item = match term {
+            .Contains(name, value) => ("q[${name}_cont]", value.clone()),
+            .Equal(name, value) => ("q[${name}_eq]", value.clone()),
+            .Flag(name, value) => ("q[${name}_eq]", if value { "true" } else { "false" }),
+            .AtLeast(name, value) => ("q[${name}_gteq]", "$value"),
+            .AtMost(name, value) => ("q[${name}_lteq]", "$value"),
+        }
+        result.push(item)
+    }
+    result
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 48 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 'a' && b <= 'z' { continue }
+        if i == 0 || (b != '_' && !std.text.is_ascii_digit(b)) { return false }
+    }
+    true
+}
+
+priv fn key(name: str, suffix: str) -> str fails { FilterError } {
+    if !valid_name(name) { fail .Schema }
+    "${name}_$suffix"
+}
+
+priv fn keys_for(rules: [Rule], extras: [str]) -> Vec<str> fails { FilterError } {
+    if rules.len() + extras.len() > 32 { fail .Schema }
+    let keys: Vec<str> = []
+    for rule in rules {
+        let name = match rule {
+            .Contains(field) => key(field, "cont")?,
+            .Equal(field) => key(field, "eq")?,
+            .Flag(field) => key(field, "eq")?,
+            .AtLeast(field) => key(field, "gteq")?,
+            .AtMost(field) => key(field, "lteq")?,
+        }
+        if keys.contains(name) { fail .Schema }
+        keys.push(name)
+    }
+    for extra in extras {
+        if !valid_name(extra) || extra == "q" || keys.contains(extra) { fail .Schema }
+        keys.push(extra.clone())
+    }
+    keys
+}
+
+priv fn integer(value: str) -> i64 fails { FilterError } {
+    let number = value.parse_i64() ?? fail FilterError.Value
+    if "$number" != value { fail .Value }
+    number
+}
+
+priv fn flag(value: str) -> bool fails { FilterError } {
+    if value == "true" || value == "1" { return true }
+    if value == "false" || value == "0" { return false }
+    fail .Value
+}
+
+priv fn apply(mut filters: Filters, rule: Rule, value: str) fails { FilterError } {
+    let term = match rule {
+        .Contains(field) => Term.Contains(field.clone(), value.clone()),
+        .Equal(field) => Term.Equal(field.clone(), value.clone()),
+        .Flag(field) => Term.Flag(field.clone(), flag(value)?),
+        .AtLeast(field) => {
+            let lo = integer(value)?
+            if filters.at_most(field) is .Some(hi) && lo > hi { fail FilterError.Range }
+            Term.AtLeast(field.clone(), lo)
+        },
+        .AtMost(field) => {
+            let hi = integer(value)?
+            if filters.at_least(field) is .Some(lo) && hi < lo { fail FilterError.Range }
+            Term.AtMost(field.clone(), hi)
+        },
+    }
+    filters.terms.push(term)
+}
+
+/// Consume all decoded query pairs, preserving duplicates until after key validation.
+/// Declare unrelated top-level controls in extras and validate them separately.
+pub fn parse(pairs: [(str, str)], rules: [Rule], options: Options = .{}) -> Filters fails { FilterError } {
+    if pairs.len() > 32 { fail .Limit }
+    let keys = keys_for(rules, options.extras)?
+    let seen: Vec<u64> = []
+    let filters = Filters {}
+    let bytes = 0u64
+    for pair in pairs {
+        if pair.0.len() > 64 || pair.1.len() > 1024 { fail .Limit }
+        bytes += pair.0.len() + pair.1.len()
+        if bytes > 4096 { fail .Limit }
+        let scoped = pair.0.starts_with("q[")
+        let name = if scoped {
+            let inner = pair.0.strip_prefix("q[") ?? fail FilterError.Unknown
+            inner.strip_suffix("]") ?? fail FilterError.Unknown
+        } else { pair.0 }
+        let index = keys.index_of(name) ?? fail FilterError.Unknown
+        if scoped && index >= rules.len() { fail .Unknown }
+        if seen.contains(index) { fail .Duplicate }
+        seen.push(index)
+        if index >= rules.len() { continue }
+        if pair.1.len() > 256 { fail .Limit }
+        for i in 0..pair.1.len() {
+            let byte = pair.1.byte(i)
+            if byte < 32 || byte == 127 { fail .Value }
+        }
+        let trimmed = pair.1.trim()
+        if !trimmed.is_empty() { apply(mut filters, rules[index], trimmed)? }
+    }
+    filters
+}

@@ -1,0 +1,100 @@
+namespace vamp_filters
+
+priv fn events(pairs: [(str, str)]) -> Filters fails { FilterError } {
+    parse(pairs, [.Contains("title"), .Equal("city"), .Flag("online"),
+        .AtLeast("seats"), .AtMost("seats")], extras: ["page"])?
+}
+
+test "flat and bracketed search terms become typed optional values" {
+    let result = events([("q[title_cont]", "  Été  "), ("city_eq", "Québec"),
+        ("online_eq", "0"), ("seats_gteq", "0"), ("q[seats_lteq]", "10"), ("page", "2")])?
+    assert result.contains("title") == .Some("Été")
+    assert result.equal("city") == .Some("Québec")
+    assert result.flag("online") == .Some(false)
+    assert result.at_least("seats") == .Some(0)
+    assert result.at_most("seats") == .Some(10)
+    assert result.contains("city") is .None
+}
+
+test "the allowlist grants only the named predicate, independent of the data model" {
+    assert events([])?.pairs().is_empty()
+    assert (try parse([("title_cont", "snow")], [])) is .Err(.Unknown)
+    for bad in ["q[organization_id_eq]", "organization_id_eq", "q[title_eq]", "q[city_cont]",
+        "q[title_or_note_cont]", "q[title_cont][]", "q[title_cont", "q[title_cont]suffix", "q[page]",
+        "q[seats_gt]", "q[s]", "seats_eq", "q", "q[]", "q%5Btitle_cont%5D", "sort", ""] {
+        assert (try events([(bad.clone(), "")])) is .Err(.Unknown)
+    }
+}
+
+test "duplicate keys fail across syntaxes, blank values and unrelated controls" {
+    assert (try events([("title_cont", "one"), ("q[title_cont]", "two")])) is .Err(.Duplicate)
+    assert (try events([("q[city_eq]", " "), ("city_eq", "new")])) is .Err(.Duplicate)
+    assert (try events([("online_eq", "1"), ("online_eq", "1")])) is .Err(.Duplicate)
+    assert (try events([("page", "1"), ("page", "2")])) is .Err(.Duplicate)
+}
+
+test "empty form controls are omitted while reserved characters remain literal text" {
+    let title = "Été 50%_ & + = '"
+    let result = events([("q[city_eq]", "  "), ("seats_gteq", ""), ("page", "9"),
+        ("q[title_cont]", title.clone()), ("online_eq", "1")])?
+    assert result.equal("city") is .None
+    assert result.at_least("seats") is .None
+    assert result.pairs() == [("q[title_cont]", title), ("q[online_eq]", "true")]
+    assert events(result.pairs())?.pairs() == result.pairs()
+}
+
+test "integer ranges are inclusive, signed and checked in both input orders" {
+    let ends = events([("seats_lteq", "9223372036854775807"), ("seats_gteq", "-9223372036854775808")])?
+    assert ends.at_least("seats") == .Some(-9_223_372_036_854_775_808i64)
+    assert ends.at_most("seats") == .Some(9_223_372_036_854_775_807i64)
+    assert events([("seats_lteq", "5"), ("seats_gteq", "5")])?.at_most("seats") == .Some(5)
+    assert (try events([("seats_lteq", "5"), ("seats_gteq", "6")])) is .Err(.Range)
+    assert (try events([("seats_gteq", "6"), ("seats_lteq", "5")])) is .Err(.Range)
+    for bad in ["+1", "-0", "01", "1.0", "1_000", "1e4", "9223372036854775808", "-9223372036854775809"] {
+        assert (try events([("seats_gteq", bad.clone())])) is .Err(.Value)
+    }
+}
+
+test "flags admit only documented spellings" {
+    assert events([("online_eq", " true ")])?.flag("online") == .Some(true)
+    assert events([("online_eq", "false")])?.flag("online") == .Some(false)
+    for bad in ["2", "t", "Yes", "True", "on"] {
+        assert (try events([("online_eq", bad.clone())])) is .Err(.Value)
+    }
+}
+
+test "schema collisions are rejected even on an empty request" {
+    assert (try parse([], [.Flag("online"), .Equal("online")])) is .Err(.Schema)
+    assert (try parse([], [.Contains("name"), .Contains("name")])) is .Err(.Schema)
+    assert (try parse([], [.Equal("id")], extras: ["id_eq"])) is .Err(.Schema)
+    assert (try parse([], [], extras: ["page", "page"])) is .Err(.Schema)
+    assert (try parse([], [], extras: ["q"])) is .Err(.Schema)
+    for bad in ["", "q[key]", "9name", "Order", "name.id", "name id", std.text.repeat("x", 49)] {
+        assert (try parse([], [.Equal(bad.clone())])) is .Err(.Schema)
+    }
+}
+
+test "decoded input has individual and combined byte budgets" {
+    let title = std.text.repeat("é", 128)
+    assert events([("title_cont", title.clone())])?.contains("title") == .Some(title.clone())
+    assert (try events([("title_cont", "${title}x")])) is .Err(.Limit)
+    assert (try events([("page", std.text.repeat("x", 1025))])) is .Err(.Limit)
+    assert (try events([(std.text.repeat("k", 65), "")])) is .Err(.Limit)
+    for bad in ["x\0z", "x\ny", "x\r", "\t"] {
+        assert (try events([("title_cont", bad.clone())])) is .Err(.Value)
+    }
+    let pairs: Vec<(str, str)> = []
+    let extras: Vec<str> = []
+    for i in 0u64..32 {
+        extras.push("p$i")
+        pairs.push(("p$i", ""))
+    }
+    assert parse(pairs, [], extras: extras.clone())?.pairs().is_empty()
+    pairs.push(("p32", ""))
+    assert (try parse(pairs, [], extras: extras.clone())) is .Err(.Limit)
+    extras.push("p32")
+    assert (try parse([], [], extras: extras)) is .Err(.Schema)
+    let chunk = std.text.repeat("x", 1024)
+    assert (try parse([("a", chunk.clone()), ("b", chunk.clone()), ("c", chunk.clone()), ("d", chunk)],
+        [], extras: ["a", "b", "c", "d"])) is .Err(.Limit)
+}
