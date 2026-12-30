@@ -7,7 +7,7 @@ Parse a small set of public search fields into typed Blood values. The package h
 Run in a generated Vampiric app with Blood 0.0.24 for the tagged release.
 
 ```sh
-blood pkg add github:maplepreneur/vamp_filters@v0.0.1
+blood pkg add github:VampiricHQ/vamp_filters@v0.0.1
 vamp check
 vamp test
 ```
@@ -30,7 +30,7 @@ Each getter returns an `Option`. The parser trims surrounding spaces and skips b
 
 ## Filter an event list
 
-This SQLite example uses [vamp_pagination](https://github.com/maplepreneur/vamp_pagination) for numbered pages. It assumes the viewer may read published events in one organization. Get `org` from an authorized session. In `app/models/event.blood`, bind all input as data. SQLite's `instr` treats percent and underscore literally. The count and page share the same scope, even when search is empty. The fixed ordering ends with a unique ID.
+This SQLite example uses [vamp_pagination](https://github.com/VampiricHQ/vamp_pagination) for numbered pages. It assumes the viewer may read published events in one organization. Get `org` from an authorized session. In `app/models/event.blood`, bind all input as data. SQLite's `instr` treats percent and underscore literally. The count and page share the same scope, even when search is empty. The fixed ordering ends with a unique ID.
 
 ```blood
 @derive(sql.Row)
