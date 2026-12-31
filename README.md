@@ -4,6 +4,8 @@ Parse a small set of public search fields into typed Blood values. The package h
 
 ## Install
 
+The CLI skips the [local setup](https://github.com/VampiricHQ/web/blob/main/CONTRIBUTING.md#extension-setup) prompt because [setup.blood](setup.blood) declares no tasks. Define the allowed fields and map them to queries in the app.
+
 Run in a generated Vampiric app with Blood 0.0.24 for the tagged release.
 
 ```sh

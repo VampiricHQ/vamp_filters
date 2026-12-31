@@ -1,0 +1,5 @@
+namespace vamp_filters.setup
+
+pub const SUMMARY: str = ""
+
+// The app supplies its own allowlist and query predicates.
